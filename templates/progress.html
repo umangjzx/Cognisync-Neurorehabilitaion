@@ -392,7 +392,7 @@
                                                 <i data-feather="eye"></i>
                                             </button>
                                             {% if session.notes %}
-                                            <button class="btn btn-sm btn-outline-info" onclick="showNotes({{ session.id }}, '{{ session.notes|e }}')">
+                                            <button class="btn btn-sm btn-outline-info" data-notes="{{ session.notes }}" onclick="showNotes({{ session.id }}, this.dataset.notes)">
                                                 <i data-feather="file-text"></i>
                                             </button>
                                             {% endif %}
@@ -1609,6 +1609,13 @@ function filterChartData(period) {
     console.log('Filtering chart data for period:', period);
 }
 
+// Escape user-provided text before inserting it as HTML
+function escapeHtml(value) {
+    const div = document.createElement('div');
+    div.textContent = value == null ? '' : String(value);
+    return div.innerHTML;
+}
+
 // Session details modal
 function viewSessionDetails(sessionId) {
     // Fetch session details and show in modal
@@ -1639,7 +1646,7 @@ function displaySessionDetails(session) {
             </div>
             <div class="detail-item">
                 <label>Session Type:</label>
-                <span>${session.session_type.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}</span>
+                <span>${session.session_type.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</span>
             </div>
             <div class="detail-item">
                 <label>Initial BPM:</label>
@@ -1656,7 +1663,7 @@ function displaySessionDetails(session) {
             ${session.notes ? `
                 <div class="detail-item full-width">
                     <label>Notes:</label>
-                    <div class="notes-content">${session.notes}</div>
+                    <div class="notes-content">${escapeHtml(session.notes)}</div>
                 </div>
             ` : ''}
         </div>
@@ -1665,7 +1672,7 @@ function displaySessionDetails(session) {
 
 // Show notes modal
 function showNotes(sessionId, notes) {
-    document.getElementById('notesContent').innerHTML = `<p>${notes}</p>`;
+    document.getElementById('notesContent').innerHTML = `<p>${escapeHtml(notes)}</p>`;
     const modal = new bootstrap.Modal(document.getElementById('notesModal'));
     modal.show();
 }

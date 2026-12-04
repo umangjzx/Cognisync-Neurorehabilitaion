@@ -28,6 +28,15 @@ def register():
             first_name = request.form['first_name']
             last_name = request.form['last_name']
 
+            # Only allow clinician registration
+            if user_type != 'clinician':
+                flash('Only clinicians can register through this form.', 'error')
+                return redirect(url_for('index'))
+
+            if not all([username.strip(), email.strip(), password, first_name.strip(), last_name.strip()]):
+                flash('All fields are required.', 'error')
+                return redirect(url_for('index'))
+
             # Check if user already exists
             if User.query.filter_by(username=username).first():
                 flash('Username already exists', 'error')
@@ -48,11 +57,6 @@ def register():
             user.set_password(password)
             db.session.add(user)
             db.session.flush()  # Get the user ID
-
-            # Only allow clinician registration
-            if user_type != 'clinician':
-                flash('Only clinicians can register through this form.', 'error')
-                return redirect(url_for('index'))
 
             license_number = request.form.get('license_number', '')
             specialization = request.form.get('specialization', '')
@@ -83,8 +87,8 @@ def register():
 @app.route('/login', methods=['POST'])
 def login():
     """User login"""
-    username = request.form['username']
-    password = request.form['password']
+    username = request.form.get('username', '')
+    password = request.form.get('password', '')
 
     user = User.query.filter_by(username=username).first()
 
@@ -181,11 +185,14 @@ def start_session():
         from beat_generator import BeatGenerator
 
         user = User.query.get(session['user_id'])
-        patient_profile = user.patient_profile
+        patient_profile = user.patient_profile if user else None
+        if not patient_profile:
+            return jsonify({'error': 'Patient profile not found'}), 404
 
-        session_type = request.json.get('session_type', 'gait_trainer')
-        initial_bpm = float(request.json.get('initial_bpm', 60))
-        target_bpm = float(request.json.get('target_bpm', 70))
+        data = request.get_json(silent=True) or {}
+        session_type = data.get('session_type', 'gait_trainer')
+        initial_bpm = min(max(float(data.get('initial_bpm', 60)), 30), 200)
+        target_bpm = min(max(float(data.get('target_bpm', 70)), 30), 200)
 
         # Generate beats for stroke patients
         beat_url = None
@@ -221,8 +228,8 @@ def start_session():
             target_bpm=target_bpm,
             start_time=datetime.utcnow(),
             generated_beat_url=beat_url,
-            affected_limb=request.json.get('affected_limb'),
-            cognitive_load_level=int(request.json.get('cognitive_load_level', 1))
+            affected_limb=data.get('affected_limb'),
+            cognitive_load_level=int(data.get('cognitive_load_level', 1))
         )
 
         db.session.add(therapy_session)
@@ -258,86 +265,71 @@ def session_view(session_id):
 
     return render_template('session.html', therapy_session=therapy_session)
 
+def _record_session_metric(session_id, data):
+    """Store one real-time metric for a session the current patient owns."""
+    therapy_session = db.session.get(TherapySession, session_id)
+    if therapy_session is None:
+        return jsonify({'error': 'Session not found'}), 404
+    if therapy_session.patient.user_id != session['user_id']:
+        return jsonify({'error': 'Unauthorized'}), 401
+
+    try:
+        current_bpm = float(data.get('current_bpm'))
+        sync_accuracy = float(data.get('sync_accuracy', 0))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'current_bpm and sync_accuracy must be numbers'}), 400
+
+    try:
+        metric = SessionMetrics(
+            session_id=session_id,
+            current_bpm=current_bpm,
+            sync_accuracy=sync_accuracy,
+            timestamp=datetime.utcnow()
+        )
+        db.session.add(metric)
+
+        # Calculate BPM adjustment based on accuracy
+        adjustment_bpm = current_bpm
+        if sync_accuracy < 70:  # If accuracy is low, slow down slightly
+            adjustment_bpm = max(current_bpm - 2, 40)
+        elif sync_accuracy > 90:  # If accuracy is high, speed up slightly
+            adjustment_bpm = min(current_bpm + 1, 120)
+
+        if adjustment_bpm != current_bpm:
+            metric.adjustment_made = True
+
+        db.session.commit()
+
+        return jsonify({
+            'adjusted_bpm': adjustment_bpm,
+            'sync_accuracy': sync_accuracy
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        logging.error(f"Error updating session: {str(e)}")
+        return jsonify({'error': 'Failed to update session'}), 500
+
 @app.route('/session/update', methods=['POST'])
 def update_session():
     """Update session metrics in real-time"""
     if 'user_id' not in session or session.get('user_type') != 'patient':
         return jsonify({'error': 'Unauthorized'}), 401
 
+    data = request.get_json(silent=True) or {}
     try:
-        session_id = int(request.json.get('session_id'))
-        current_bpm = float(request.json.get('current_bpm'))
-        sync_accuracy = float(request.json.get('sync_accuracy', 0))
-
-        # Add session metric
-        metric = SessionMetrics(
-            session_id=session_id,
-            current_bpm=current_bpm,
-            sync_accuracy=sync_accuracy,
-            timestamp=datetime.utcnow()
-        )
-        db.session.add(metric)
-
-        # Calculate BPM adjustment based on accuracy
-        adjustment_bpm = current_bpm
-        if sync_accuracy < 70:  # If accuracy is low, slow down slightly
-            adjustment_bpm = max(current_bpm - 2, 40)
-        elif sync_accuracy > 90:  # If accuracy is high, speed up slightly
-            adjustment_bpm = min(current_bpm + 1, 120)
-
-        if adjustment_bpm != current_bpm:
-            metric.adjustment_made = True
-
-        db.session.commit()
-
-        return jsonify({
-            'adjusted_bpm': adjustment_bpm,
-            'sync_accuracy': sync_accuracy
-        })
-
-    except Exception as e:
-        logging.error(f"Error updating session: {str(e)}")
-        return jsonify({'error': 'Failed to update session'}), 500
+        session_id = int(data.get('session_id'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'session_id is required'}), 400
+    return _record_session_metric(session_id, data)
 
 @app.route('/session/<int:session_id>/update', methods=['POST'])
 def update_session_legacy(session_id):
-    """Update session metrics in real-time"""
+    """Update session metrics in real-time (legacy URL form)"""
     if 'user_id' not in session or session.get('user_type') != 'patient':
         return jsonify({'error': 'Unauthorized'}), 401
 
-    try:
-        current_bpm = float(request.json.get('current_bpm'))
-        sync_accuracy = float(request.json.get('sync_accuracy', 0))
-
-        # Add session metric
-        metric = SessionMetrics(
-            session_id=session_id,
-            current_bpm=current_bpm,
-            sync_accuracy=sync_accuracy,
-            timestamp=datetime.utcnow()
-        )
-        db.session.add(metric)
-
-        # Calculate BPM adjustment based on accuracy
-        adjustment_bpm = current_bpm
-        if sync_accuracy < 70:  # If accuracy is low, slow down slightly
-            adjustment_bpm = max(current_bpm - 2, 40)
-        elif sync_accuracy > 90:  # If accuracy is high, speed up slightly
-            adjustment_bpm = min(current_bpm + 1, 120)
-
-        if adjustment_bpm != current_bpm:
-            metric.adjustment_made = True
-
-        db.session.commit()
-
-        return jsonify({
-            'adjusted_bpm': adjustment_bpm,
-            'sync_accuracy': sync_accuracy
-        })
-
-    except Exception as e:
-        logging.error(f"Error updating session: {str(e)}")
-        return jsonify({'error': 'Failed to update session'}), 500
+    return _record_session_metric(session_id, request.get_json(silent=True) or {})
 
 @app.route('/session/<int:session_id>/complete', methods=['POST'])
 def complete_session(session_id):
@@ -345,27 +337,29 @@ def complete_session(session_id):
     if 'user_id' not in session or session.get('user_type') != 'patient':
         return jsonify({'error': 'Unauthorized'}), 401
 
+    therapy_session = TherapySession.query.get_or_404(session_id)
+    user = User.query.get(session['user_id'])
+
+    # Verify session belongs to current patient
+    if therapy_session.patient.user_id != user.id:
+        return jsonify({'error': 'Unauthorized'}), 401
+
+    data = request.get_json(silent=True) or {}
     try:
-        therapy_session = TherapySession.query.get_or_404(session_id)
-        user = User.query.get(session['user_id'])
-
-        # Verify session belongs to current patient
-        if therapy_session.patient.user_id != user.id:
-            return jsonify({'error': 'Unauthorized'}), 401
-
         # Update session completion data
         therapy_session.end_time = datetime.utcnow()
         therapy_session.completed = True
-        therapy_session.duration_seconds = int(request.json.get('duration', 0))
-        therapy_session.final_bpm = float(request.json.get('final_bpm', therapy_session.initial_bpm))
-        therapy_session.accuracy_score = float(request.json.get('accuracy_score', 0))
-        therapy_session.notes = request.json.get('notes', '')
+        therapy_session.duration_seconds = int(data.get('duration', 0))
+        therapy_session.final_bpm = float(data.get('final_bpm', therapy_session.initial_bpm))
+        therapy_session.accuracy_score = float(data.get('accuracy_score', 0))
+        therapy_session.notes = data.get('notes', '')
 
         db.session.commit()
 
         return jsonify({'success': True})
 
     except Exception as e:
+        db.session.rollback()
         logging.error(f"Error completing session: {str(e)}")
         return jsonify({'error': 'Failed to complete session'}), 500
 
@@ -388,6 +382,11 @@ def baseline_assessment():
             patient_id = int(request.form['patient_id'])
             assessed_by = user.id
 
+            patient_profile = db.session.get(PatientProfile, patient_id)
+            if patient_profile is None or patient_profile.assigned_clinician_id != user.id:
+                flash('You can only assess patients assigned to you.', 'error')
+                return redirect(url_for('clinician_dashboard'))
+
             assessment = BaselineAssessment(
                 patient_id=patient_id,
                 assessment_type=assessment_type,
@@ -399,7 +398,6 @@ def baseline_assessment():
             db.session.add(assessment)
 
             # Update patient profile with baseline values
-            patient_profile = PatientProfile.query.get(patient_id)
             if assessment_type == 'gait':
                 patient_profile.baseline_cadence = measured_value
                 patient_profile.target_cadence = measured_value * 1.1  # 10% improvement target
@@ -430,7 +428,9 @@ def baseline_assessment():
 
     # For GET request or form errors - only clinicians can access
     patients = PatientProfile.query.filter_by(assigned_clinician_id=user.id).all()
-    return render_template('baseline_assessment.html', patients=patients, user=user)
+    selected_patient_id = request.args.get('patient_id', type=int)
+    return render_template('baseline_assessment.html', patients=patients, user=user,
+                           selected_patient_id=selected_patient_id)
 
 @app.route('/progress/<int:patient_id>')
 def progress_view(patient_id):
@@ -590,10 +590,18 @@ def assign_patient():
         return jsonify({'error': 'Unauthorized'}), 401
 
     try:
-        patient_id = int(request.json.get('patient_id'))
-        clinician_id = session['user_id']
+        patient_id = int((request.get_json(silent=True) or {}).get('patient_id'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'patient_id is required'}), 400
 
-        patient_profile = PatientProfile.query.get_or_404(patient_id)
+    patient_profile = PatientProfile.query.get_or_404(patient_id)
+    clinician_id = session['user_id']
+
+    # A patient already assigned to another clinician can't be taken over
+    if patient_profile.assigned_clinician_id not in (None, clinician_id):
+        return jsonify({'error': 'Patient is already assigned to another clinician'}), 403
+
+    try:
         patient_profile.assigned_clinician_id = clinician_id
 
         db.session.commit()
@@ -601,6 +609,7 @@ def assign_patient():
         return jsonify({'success': True})
 
     except Exception as e:
+        db.session.rollback()
         logging.error(f"Error assigning patient: {str(e)}")
         return jsonify({'error': 'Failed to assign patient'}), 500
 
@@ -668,3 +677,61 @@ def patient_credentials(patient_id):
                          patient_profile=patient_profile,
                          patient_user=patient_user,
                          user=user)
+
+def _authorized_patient_profile(patient_id):
+    """Return (profile, error_response) for the logged-in user and a patient id."""
+    if 'user_id' not in session:
+        return None, (jsonify({'error': 'Unauthorized'}), 401)
+    user = db.session.get(User, session['user_id'])
+    profile = db.session.get(PatientProfile, patient_id)
+    if user is None or profile is None:
+        return None, (jsonify({'error': 'Not found'}), 404)
+    if user.user_type == 'patient' and profile.user_id != user.id:
+        return None, (jsonify({'error': 'Unauthorized'}), 401)
+    if user.user_type == 'clinician' and profile.assigned_clinician_id != user.id:
+        return None, (jsonify({'error': 'Unauthorized'}), 401)
+    return profile, None
+
+@app.route('/api/session/<int:session_id>')
+def session_details_api(session_id):
+    """Details of one therapy session (used by the progress page modal)"""
+    therapy_session = db.session.get(TherapySession, session_id)
+    if therapy_session is None:
+        return jsonify({'error': 'Not found'}), 404
+    _, err = _authorized_patient_profile(therapy_session.patient_id)
+    if err:
+        return err
+
+    return jsonify({
+        'id': therapy_session.id,
+        'session_type': therapy_session.session_type,
+        'start_time': therapy_session.start_time.isoformat() if therapy_session.start_time else None,
+        'end_time': therapy_session.end_time.isoformat() if therapy_session.end_time else None,
+        'duration_seconds': therapy_session.duration_seconds or 0,
+        'initial_bpm': therapy_session.initial_bpm,
+        'final_bpm': therapy_session.final_bpm,
+        'target_bpm': therapy_session.target_bpm,
+        'accuracy_score': therapy_session.accuracy_score,
+        'notes': therapy_session.notes or ''
+    })
+
+@app.route('/api/predict_progress')
+def predict_progress_api():
+    """Predicted next-session progress from the ML model"""
+    patient_id = request.args.get('patient_id', type=int)
+    if patient_id is None:
+        return jsonify({'error': 'patient_id is required'}), 400
+    _, err = _authorized_patient_profile(patient_id)
+    if err:
+        return err
+
+    try:
+        from ml.predict import predict_progress
+        result = predict_progress(patient_id)
+    except Exception as e:
+        logging.error(f"Prediction error: {str(e)}")
+        return jsonify({'patient_id': patient_id, 'error': 'Prediction unavailable'})
+
+    if result.get('prediction') is None:
+        return jsonify({'patient_id': patient_id, 'error': result.get('error', 'No data available')})
+    return jsonify(result)

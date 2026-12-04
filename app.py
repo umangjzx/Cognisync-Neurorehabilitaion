@@ -6,7 +6,7 @@ from sqlalchemy.orm import DeclarativeBase
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 # Configure logging
-logging.basicConfig(level=logging.DEBUG)
+logging.basicConfig(level=logging.INFO)
 
 class Base(DeclarativeBase):
     pass
@@ -15,7 +15,8 @@ db = SQLAlchemy(model_class=Base)
 
 # Create the app
 app = Flask(__name__)
-app.secret_key = os.environ.get("SESSION_SECRET", "neurobeat-secret-key-dev")
+app.secret_key = (os.environ.get("SESSION_SECRET") or os.environ.get("SECRET_KEY")
+                  or "neurobeat-secret-key-dev")  # dev default: set SECRET_KEY in production
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # Configure the database

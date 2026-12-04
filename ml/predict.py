@@ -1,10 +1,12 @@
+import os
 import pickle
 import sqlite3
 import pandas as pd
 from ml.feature_engineering import build_features
 
-DB_PATH = "instance/neurobeat.db"
-MODEL_PATH = "ml/model.pkl"
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "instance", "neurobeat.db")
+MODEL_PATH = os.path.join(BASE_DIR, "ml", "model.pkl")
 
 def predict_progress(patient_id: int):
     # Load model

@@ -1,3 +1,4 @@
+import os
 import requests
 import json
 import logging
@@ -5,8 +6,8 @@ from typing import Dict, Optional
 import random
 
 class BeatGenerator:
-    def _init_(self):
-        self.api_token = ""
+    def __init__(self):
+        self.api_token = os.environ.get("HF_API_TOKEN", "")
         self.base_url = "https://api-inference.huggingface.co/models"
         
         # Define beat sound patterns for different user preferences
@@ -149,6 +150,11 @@ class BeatGenerator:
     
     def _call_text_to_audio_api(self, prompt: str, bpm: int, sound_type: str) -> Optional[str]:
         """Call Hugging Face text-to-audio API - Currently using local fallback due to API permissions"""
+        # Without an API token the remote call can never succeed, so skip the
+        # network round trip (and its 30s timeout) and use client-side audio.
+        if not self.api_token:
+            return self._generate_local_audio_url(bpm, sound_type)
+
         try:
             # Try a different audio generation model
             model_url = f"{self.base_url}/facebook/musicgen-small"

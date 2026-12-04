@@ -476,21 +476,27 @@ function toggleStrokeFields() {
     }
 }
 </script>
+{% if patients %}
 <div class="col-12 mb-4">
   <div class="card">
     <div class="card-body">
       <h4>Predicted Next Session Progress</h4>
-      <p id="prediction"></p>
+      <p class="text-muted small mb-1">{{ patients[0].user.first_name }} {{ patients[0].user.last_name }}</p>
+      <p id="prediction">Loading...</p>
     </div>
   </div>
 </div>
 
 <script>
-fetch("/api/predict_progress?patient_id=1")
+fetch("/api/predict_progress?patient_id={{ patients[0].id }}")
   .then(res => res.json())
   .then(data => {
     document.getElementById("prediction").innerText =
-      data.prediction !== undefined ? data.prediction.toFixed(2) : "No prediction available";
+      typeof data.prediction === "number" ? data.prediction.toFixed(2) : "No prediction available";
+  })
+  .catch(() => {
+    document.getElementById("prediction").innerText = "No prediction available";
   });
 </script>
+{% endif %}
 {% endblock %}

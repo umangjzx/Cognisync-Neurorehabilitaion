@@ -97,7 +97,7 @@
                             <select class="form-select" id="patient_id" name="patient_id" required>
                                 <option value="">Choose a patient...</option>
                                 {% for patient in patients %}
-                                <option value="{{ patient.id }}">
+                                <option value="{{ patient.id }}"{% if selected_patient_id == patient.id %} selected{% endif %}>
                                     {{ patient.user.first_name }} {{ patient.user.last_name }} 
                                     ({{ patient.condition.replace('_', ' ').title() }})
                                 </option>

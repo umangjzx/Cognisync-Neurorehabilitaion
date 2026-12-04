@@ -1,3 +1,4 @@
+import os
 import sys, os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pickle
@@ -9,8 +10,9 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_squared_error
 from ml.feature_engineering import build_features
 
-DB_PATH = "instance/neurobeat.db"
-MODEL_PATH = "ml/model.pkl"
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "instance", "neurobeat.db")
+MODEL_PATH = os.path.join(BASE_DIR, "ml", "model.pkl")
 
 def train_model():
     con = sqlite3.connect(DB_PATH)
